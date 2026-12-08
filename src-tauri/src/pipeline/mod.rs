@@ -730,12 +730,20 @@ pub async fn run_analysis_with_job(
         let mparams = get_market_params(&conn, &cc).map_err(|e| e.to_string())?;
         let country_name = get_country_name(&conn, &cc);
         let cached_opt = crate::db::get_cached_financial(&conn, &t, &cc).ok().flatten();
+        let cached_parsed_opt: Option<Value> = cached_opt
+            .as_ref()
+            .and_then(|c| c.parsed_financials.as_deref())
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let cached_usable = cached_parsed_opt
+            .as_ref()
+            .map(crate::yahoo::transform::financial_payload_usable)
+            .unwrap_or(false);
         let report_exists_for_ticker: bool = conn.query_row("SELECT COUNT(*) FROM analysis_reports WHERE ticker = ?1", rusqlite::params![t], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
         let report_exists_same_model: bool = conn.query_row("SELECT COUNT(*) FROM analysis_reports WHERE ticker = ?1 AND llm_model = ?2", rusqlite::params![t, model], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
-        let (fetch, used_cached) = if report_exists_for_ticker && cached_opt.is_some() && !report_exists_same_model {
+        let (fetch, used_cached) = if report_exists_for_ticker && cached_opt.is_some() && !report_exists_same_model && cached_usable {
             // Different model but report exists: reuse cached financials, no Yahoo call (staleness only checked for same model)
             let cached = cached_opt.as_ref().unwrap();
-            let mut parsed: Value = cached.parsed_financials.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null);
+            let mut parsed: Value = cached_parsed_opt.clone().unwrap_or(Value::Null);
             let raw: Value = serde_json::from_str(&cached.raw_response).unwrap_or(Value::Null);
             if parsed.get("company_info").is_some() && parsed.get("financials").is_some() {
                 // Use fresh country market parameters (may have been updated via Settings) but keep ticker financials cached
@@ -765,7 +773,7 @@ pub async fn run_analysis_with_job(
                 (fr, false)
             }
         } else {
-            // No report yet, or same-model re-analysis (staleness check needs fresh fetch)
+            // No report yet, unusable cache, or same-model re-analysis (fresh fetch needed)
             let fr = crate::yahoo::transform::fetch_and_transform_with_params(&t, &cc, clone_mparams(&mparams), country_name.clone()).map_err(|e| format!("fetch failed: {e}"))?;
             (fr, false)
         };
@@ -1077,7 +1085,16 @@ pub async fn run_analysis_with_job(
         dcf_inputs,
     };
     logger.log("engine_input", serde_json::json!(engine_input));
-    let mut dcf_out = engine::run(engine_input).map_err(|e| { logger.log("engine_error", serde_json::json!({"error": e})); format!("engine failed: {e}") })?;
+    let (opt_w, exp_w, pes_w) = {
+        crate::db::open(&db_path).ok().and_then(|c| {
+            let parse = |k: &str, fb: f64| crate::db::get_setting(&c, k).ok().flatten().and_then(|v| v.parse::<f64>().ok()).filter(|x| x.is_finite() && *x >= 0.0 && *x <= 0.5).unwrap_or(fb);
+            let p = parse("general.scenario_pessimistic_weight", 0.20);
+            let o = parse("general.scenario_optimistic_weight", 0.30);
+            if (p + o - 0.50).abs() < 0.001 { Some((o, 0.50, p)) } else { None }
+        }).unwrap_or((0.30, 0.50, 0.20))
+    };
+    logger.log("scenario_weights", serde_json::json!({"optimistic": opt_w, "expected": exp_w, "pessimistic": pes_w}));
+    let mut dcf_out = engine::run_with_weights(engine_input, opt_w, exp_w, pes_w).map_err(|e| { logger.log("engine_error", serde_json::json!({"error": e})); format!("engine failed: {e}") })?;
     // Merge LLM-provided scenario_narratives (optional, full raw string, null fallback) into Rust-computed scenarios
     if let Some(narratives) = parsed.scenario_narratives.as_ref() {
         for scenario in &mut dcf_out.scenarios {

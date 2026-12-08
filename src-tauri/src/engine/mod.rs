@@ -277,14 +277,54 @@ pub fn shares_outstanding(input: &EngineInput) -> f64 {
 
 // ── Orchestrator ──────────────────────────────────────────────────────────
 
+pub fn scenario_weights_from_settings(conn: &rusqlite::Connection) -> (f64, f64, f64) {
+    let parse = |key: &str, fallback: f64| -> f64 {
+        crate::db::get_setting(conn, key)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|x| x.is_finite() && *x >= 0.0 && *x <= 0.5)
+            .unwrap_or(fallback)
+    };
+    let mut p = parse("general.scenario_pessimistic_weight", 0.20);
+    let mut o = parse("general.scenario_optimistic_weight", 0.30);
+    // A-lock: p+o must be 0.50 (base locked 0.50). If not, fallback to defaults.
+    if (p + o - 0.50).abs() > 1e-9 {
+        // Try to salvage: if one is valid and sum≈1 with derived base, keep; else defaults
+        if (p + o - 0.50).abs() < 0.001 {
+            // snap
+        } else {
+            p = 0.20; o = 0.30;
+        }
+    }
+    let e = 0.50;
+    (o, e, p)
+}
+
 /// Run full DCF pipeline: WACC → FCF → TV → Valuation → Scenarios → Sensitivity → R/R → Confidence
 /// Returns exact currency-match FAIR values (f64, no rounding).
 pub fn run(input: EngineInput) -> Result<DcfOutput, String> {
+    run_with_weights(input, 0.30, 0.50, 0.20)
+}
+
+pub fn run_with_weights(input: EngineInput, optimistic_w: f64, expected_w: f64, pessimistic_w: f64) -> Result<DcfOutput, String> {
     if input.financials.historical_data.len() < 3 {
         return Err("insufficient_history: need ≥3 years".into());
     }
     if input.current_market_data.current_price <= 0.0 || input.current_market_data.market_cap <= 0.0 {
         return Err("no_data: price/market_cap missing".into());
+    }
+    // Never silently run a DCF with a zero revenue base. This is what produced
+    // negative "cash minus debt" fair values when Yahoo omitted revenue.
+    if !input.company_info.is_financial_services {
+        let has_revenue = input
+            .financials
+            .historical_data
+            .iter()
+            .any(|r| r.revenue.filter(|v| v.is_finite() && *v > 0.0).is_some());
+        if !has_revenue {
+            return Err("no_data: historical revenue missing".into());
+        }
     }
     // Validate financial services net_income
     if input.company_info.is_financial_services {
@@ -330,8 +370,8 @@ pub fn run(input: EngineInput) -> Result<DcfOutput, String> {
     let val = valuation::compute(&input, &fcf_out, &term_out, discount_rate, shares);
     let base_fv = val.fair_value_per_share;
 
-    // Scenarios (need base wacc/g/margin)
-    let scen = scenarios::compute(&input, &fcf_out, discount_rate, g_effective, base_fv, shares);
+    // Scenarios (need base wacc/g/margin) — weights from caller (pipeline/db) or defaults
+    let scen = scenarios::compute_with_weights(&input, &fcf_out, discount_rate, g_effective, base_fv, shares, optimistic_w, expected_w, pessimistic_w);
 
     // Sensitivity 3x3 — uses fcf_year_5, cash, debt, shares, base FV
     let latest_cash = input.financials.historical_data.first().and_then(|r| r.cash_equivalents).unwrap_or(0.0);
@@ -732,6 +772,48 @@ mod tests {
         assert!(base.is_model_stable);
         // fair_value cents exact — base cell should equal base_case_fair_value rounded to 2 decimals
         assert_eq!(cents(base.fair_value), cents(out.base_case_fair_value));
+    }
+
+    #[test]
+    fn missing_historical_revenue_is_rejected() {
+        let dcf = DcfInputs {
+            revenue_growth_rates: [0.10;5],
+            operating_margins: [0.20;5],
+            terminal_margin: 0.20,
+            terminal_growth_rate: 0.05,
+            fcf_conversion_factor: Some(0.70),
+            financial_services_ni_factor: None,
+            cyclicality_adjustment_bps: Some(0),
+            fcf_conversion_rationale: None,
+            cyclicality_rationale: None, wacc: None,
+        };
+        let mut inp = fixture_to_input("input_findata_example1.json", dcf);
+        for row in &mut inp.financials.historical_data {
+            row.revenue = None;
+        }
+        let err = run(inp).unwrap_err();
+        assert!(err.contains("historical revenue missing"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn ttm_revenue_missing_falls_back_to_latest_annual() {
+        let dcf = DcfInputs {
+            revenue_growth_rates: [0.10;5],
+            operating_margins: [0.20;5],
+            terminal_margin: 0.20,
+            terminal_growth_rate: 0.05,
+            fcf_conversion_factor: Some(0.70),
+            financial_services_ni_factor: None,
+            cyclicality_adjustment_bps: Some(0),
+            fcf_conversion_rationale: None,
+            cyclicality_rationale: None, wacc: None,
+        };
+        let mut inp = fixture_to_input("input_findata_example1.json", dcf);
+        // Simulate Yahoo returning a null TTM revenue row while annual rows remain.
+        inp.financials.historical_data[0].revenue = None;
+        let out = run(inp).unwrap();
+        assert!(out.fcf_year_5 > 0.0, "annual revenue fallback must produce positive FCF");
+        assert!(out.base_case_fair_value > 0.0);
     }
 
     // helper trait for test

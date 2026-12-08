@@ -1333,6 +1333,8 @@ function PromptsTab() {
 
 const DEFAULT_MARKET_KEY = "general.default_market";
 const PDF_FOLDER_KEY = "general.pdf_save_folder";
+const SCENARIO_PESS_KEY = "general.scenario_pessimistic_weight";
+const SCENARIO_OPT_KEY = "general.scenario_optimistic_weight";
 
 function AppearanceTab() {
   const [collapsed, setCollapsed] = useState(false);
@@ -1349,6 +1351,12 @@ function AppearanceTab() {
   const [pdfOk, setPdfOk] = useState(false);
   const [pdfErr, setPdfErr] = useState<string | null>(null);
   const [downloadDirPath, setDownloadDirPath] = useState<string | null>(null);
+  // Scenario weights — base locked 0.50, p+o=0.50, strict 1.0
+  const [pessStr, setPessStr] = useState("0.20");
+  const [optStr, setOptStr] = useState("0.30");
+  const [scenarioSaving, setScenarioSaving] = useState(false);
+  const [scenarioOk, setScenarioOk] = useState(false);
+  const [scenarioErr, setScenarioErr] = useState<string | null>(null);
 
   useEffect(() => {
     let cancel = false;
@@ -1356,15 +1364,23 @@ function AppearanceTab() {
       getSetting(SIDEBAR_SETTING),
       getSetting(DEFAULT_MARKET_KEY),
       getSetting(PDF_FOLDER_KEY),
+      getSetting(SCENARIO_PESS_KEY),
+      getSetting(SCENARIO_OPT_KEY),
       countriesList().catch(() => [] as CountryRow[]),
       import("@tauri-apps/api/path").then((m) => m.downloadDir().catch(() => null)).catch(() => null),
     ])
-      .then(([sidebar, market, folder, list, dl]) => {
+      .then(([sidebar, market, folder, pess, opt, list, dl]) => {
         if (cancel) return;
         if (sidebar != null) setCollapsed(sidebar === "true");
         if (market && market.trim()) setDefaultMarket(market.trim().toUpperCase());
         if (folder && folder.trim()) setPdfFolder(folder.trim());
         else if (dl && typeof dl === "string" && dl.trim()) setPdfFolder(dl.trim());
+        if (pess && pess.trim()) {
+          const v = Number(pess); if (Number.isFinite(v) && v >= 0 && v <= 0.5) setPessStr(v.toFixed(2));
+        }
+        if (opt && opt.trim()) {
+          const v = Number(opt); if (Number.isFinite(v) && v >= 0 && v <= 0.5) setOptStr(v.toFixed(2));
+        }
         if (Array.isArray(list) && list.length) setCountries(list);
         if (typeof dl === "string" && dl) setDownloadDirPath(dl);
       })
@@ -1411,6 +1427,46 @@ function AppearanceTab() {
       setPdfErr("Save failed — run via `tauri dev`?");
     } finally {
       setPdfSaving(false);
+    }
+  };
+
+  const onPessChange = (raw: string) => {
+    const v = Number(raw);
+    if (!Number.isFinite(v)) { setPessStr(raw); return; }
+    const clamped = Math.max(0, Math.min(0.5, Math.round(v * 100) / 100));
+    setPessStr(clamped.toFixed(2));
+    const o = Math.max(0, Math.min(0.5, Math.round((0.5 - clamped) * 100) / 100));
+    setOptStr(o.toFixed(2));
+    setScenarioOk(false);
+  };
+  const onOptChange = (raw: string) => {
+    const v = Number(raw);
+    if (!Number.isFinite(v)) { setOptStr(raw); return; }
+    const clamped = Math.max(0, Math.min(0.5, Math.round(v * 100) / 100));
+    setOptStr(clamped.toFixed(2));
+    const p = Math.max(0, Math.min(0.5, Math.round((0.5 - clamped) * 100) / 100));
+    setPessStr(p.toFixed(2));
+    setScenarioOk(false);
+  };
+  const saveScenarioWeights = async () => {
+    setScenarioSaving(true);
+    setScenarioErr(null);
+    setScenarioOk(false);
+    try {
+      const p = Number(pessStr);
+      const o = Number(optStr);
+      if (!Number.isFinite(p) || !Number.isFinite(o)) throw new Error("Enter numbers");
+      const pr = Math.round(p * 100) / 100;
+      const or = Math.round(o * 100) / 100;
+      if (pr < 0 || pr > 0.5 || or < 0 || or > 0.5) throw new Error("Each 0 – 0.50");
+      if (Math.abs(pr + or - 0.50) > 0.001) throw new Error("Pessimistic + Optimistic must be 0.50 (base 0.50 locked)");
+      await setSetting(SCENARIO_PESS_KEY, pr.toFixed(2));
+      await setSetting(SCENARIO_OPT_KEY, or.toFixed(2));
+      setScenarioOk(true);
+    } catch (e) {
+      setScenarioErr(e instanceof Error ? e.message : "Save failed — run via `tauri dev`?");
+    } finally {
+      setScenarioSaving(false);
     }
   };
 
@@ -1485,6 +1541,29 @@ function AppearanceTab() {
           <Button onClick={saveDefaultMarket} disabled={marketSaving}>{marketSaving ? "Saving…" : "Save"}</Button>
           {marketOk && <span className="text-sm text-app-positive">Saved ✓</span>}
           {marketErr && <span className="text-sm text-app-negative">{marketErr}</span>}
+        </div>
+      </Card>
+
+      <Card title="Scenario weights">
+        <p className="mb-3 text-sm text-app-muted">
+          Weighted fair value = <span className="font-medium text-app-text">pessimistic</span> + <span className="font-medium text-app-text">expected</span> + <span className="font-medium text-app-text">optimistic</span>. Base is locked at <span className="font-medium text-app-text">0.50</span> — strict <span className="font-medium text-app-text">1.00</span> (p + e + o). Changing one end auto-adjusts the other.
+        </p>
+        <div className="grid grid-cols-3 gap-4">
+          <Field label="Pessimistic">
+            <input type="number" step={0.05} min={0} max={0.5} className={inputCls} value={pessStr} onChange={(e) => onPessChange(e.target.value)} placeholder="0.20" />
+          </Field>
+          <Field label="Expected (locked)">
+            <input type="text" readOnly className={`${inputCls} bg-app-sidebar`} value="0.50" />
+          </Field>
+          <Field label="Optimistic">
+            <input type="number" step={0.05} min={0} max={0.5} className={inputCls} value={optStr} onChange={(e) => onOptChange(e.target.value)} placeholder="0.30" />
+          </Field>
+        </div>
+        <p className="mt-2 text-xs text-app-muted">Sum: {(Number(pessStr) + 0.5 + Number(optStr)).toFixed(2)} — must be 1.00 (base 0.50, p + o = 0.50).</p>
+        <div className="mt-4 flex items-center gap-3">
+          <Button onClick={saveScenarioWeights} disabled={scenarioSaving}>{scenarioSaving ? "Saving…" : "Save"}</Button>
+          {scenarioOk && <span className="text-sm text-app-positive">Saved ✓ — recompute uses 0.20/0.50/0.30 default until next report</span>}
+          {scenarioErr && <span className="text-sm text-app-negative">{scenarioErr}</span>}
         </div>
       </Card>
 

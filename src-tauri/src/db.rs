@@ -9,7 +9,37 @@ ALTER TABLE analysis_reports ADD COLUMN bull_case_fair_value REAL;
 ALTER TABLE analysis_reports ADD COLUMN bear_case_fair_value REAL;
 "#;
 
-pub const MIGRATIONS: [&str; 2] = [SCHEMA_001, SCHEMA_002];
+const SCHEMA_003: &str = r#"
+-- Hot fix: recompute weighted_fair_value / gap / verdict to 0.30/0.50/0.20 (base locked 0.50, p+o=0.50)
+UPDATE analysis_reports SET
+  weighted_fair_value = 0.30*COALESCE(bull_case_fair_value, CAST(json_extract(scenarios,'$[0].fair_value') AS REAL))
+                       + 0.50*base_case_fair_value
+                       + 0.20*COALESCE(bear_case_fair_value, CAST(json_extract(scenarios,'$[2].fair_value') AS REAL)),
+  valuation_gap_pct   = (
+      0.30*COALESCE(bull_case_fair_value, CAST(json_extract(scenarios,'$[0].fair_value') AS REAL))
+    + 0.50*base_case_fair_value
+    + 0.20*COALESCE(bear_case_fair_value, CAST(json_extract(scenarios,'$[2].fair_value') AS REAL))
+    - current_price) / NULLIF(current_price,0),
+  valuation_verdict   = CASE
+      WHEN ((0.30*COALESCE(bull_case_fair_value, CAST(json_extract(scenarios,'$[0].fair_value') AS REAL))
+           + 0.50*base_case_fair_value
+           + 0.20*COALESCE(bear_case_fair_value, CAST(json_extract(scenarios,'$[2].fair_value') AS REAL))
+           - current_price) / NULLIF(current_price,0)) > 0.10 THEN 'undervalued'
+      WHEN ((0.30*COALESCE(bull_case_fair_value, CAST(json_extract(scenarios,'$[0].fair_value') AS REAL))
+           + 0.50*base_case_fair_value
+           + 0.20*COALESCE(bear_case_fair_value, CAST(json_extract(scenarios,'$[2].fair_value') AS REAL))
+           - current_price) / NULLIF(current_price,0)) < -0.10 THEN 'overvalued'
+      ELSE 'fairly_valued' END,
+  updated_at = datetime('now')
+WHERE status='completed'
+  AND ABS(weighted_fair_value - (
+      0.30*COALESCE(bull_case_fair_value, CAST(json_extract(scenarios,'$[0].fair_value') AS REAL))
+    + 0.50*base_case_fair_value
+    + 0.20*COALESCE(bear_case_fair_value, CAST(json_extract(scenarios,'$[2].fair_value') AS REAL))
+  )) > 0.001;
+"#;
+
+pub const MIGRATIONS: [&str; 3] = [SCHEMA_001, SCHEMA_002, SCHEMA_003];
 
 const SCHEMA_001: &str = r#"
 CREATE TABLE country_parameters (
@@ -982,7 +1012,7 @@ mod tests {
         let report = seed(&conn, false).unwrap();
         assert_eq!(report.countries, 4);
         assert_eq!(report.prompts, 6);
-        assert_eq!(report.settings, 28);
+        assert_eq!(report.settings, 30);
         assert!(report.tickers > 20_000, "tickers should be pre-seeded, got {}", report.tickers);
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM ticker_cache", [], |r| r.get(0))
@@ -1171,7 +1201,7 @@ mod tests {
         assert!(llm.iter().all(|r| r.key.starts_with("llm.")));
 
         let all = list_settings(&conn, None).unwrap();
-        assert_eq!(all.len(), 28);
+        assert_eq!(all.len(), 30);
     }
 
     #[test]

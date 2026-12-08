@@ -12,7 +12,20 @@ pub struct FcfOutput {
 }
 
 pub fn project(input: &EngineInput, fcf_factor: f64, ni_factor: Option<f64>) -> FcfOutput {
-    let latest_rev = input.financials.historical_data.first().and_then(|r| r.revenue).unwrap_or(0.0);
+    // Prefer the newest usable revenue row. Yahoo sometimes omits revenue in the
+    // TTM row while still returning it for the latest fiscal year.
+    let latest_rev = input
+        .financials
+        .historical_data
+        .iter()
+        .find_map(|r| r.revenue.filter(|v| v.is_finite() && *v > 0.0))
+        .unwrap_or(0.0);
+    let latest_ni = input
+        .financials
+        .historical_data
+        .iter()
+        .find_map(|r| r.net_income.filter(|v| v.is_finite()))
+        .unwrap_or(0.0);
     let tax = input.market_params.corporate_tax_rate;
 
     let mut revenue = [0.0; 5];
@@ -30,7 +43,6 @@ pub fn project(input: &EngineInput, fcf_factor: f64, ni_factor: Option<f64>) -> 
 
         let f = if input.company_info.is_financial_services {
             // NI proxy: need net_income projection. Use NI growth = revenue growth on latest NI
-            let latest_ni = input.financials.historical_data.first().and_then(|r| r.net_income).unwrap_or(0.0);
             // Project NI similarly: NI[t] = NI[t-1] * (1+g) where NI[t-1] chain
             // Simpler: use ratio: NI projection via revenue growth chain from latest_ni
             let ni_proj = if i == 0 {
@@ -65,7 +77,7 @@ pub fn project(input: &EngineInput, fcf_factor: f64, ni_factor: Option<f64>) -> 
     let rev_cagr = cagr(revenue, latest_rev);
     let fcf_cagr = {
         let base_fcf = if input.company_info.is_financial_services {
-            input.financials.historical_data.first().and_then(|r| r.net_income).unwrap_or(0.0) * ni_factor.unwrap_or(0.40)
+            latest_ni * ni_factor.unwrap_or(0.40)
         } else {
             let oi0 = latest_rev * input.dcf_inputs.operating_margins[0]; // not historical; use projected comparison
             oi0 * (1.0 - tax) * fcf_factor

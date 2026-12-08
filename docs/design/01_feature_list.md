@@ -62,8 +62,8 @@ The features are grouped by category and assigned priority levels:
 | **F2.6** | Terminal Value | Gordon Growth Model with cliff constraints (g ≤ Nominal GDP, g ≥ Year5 Growth - 2.5%, WACC - g ≥ 2.00%) | 🔧 Local | P0 |
 | **F2.7** | Enterprise Value | Sum of discounted FCFs + discounted Terminal Value | 🔧 Local | P0 |
 | **F2.8** | Equity Value & Intrinsic Value | Equity value = EV + Cash - Total Debt; Intrinsic value per share = Equity Value / Shares Outstanding | 🔧 Local | P0 |
-| **F2.9** | 3-Scenario Modeling | Optimistic (25%), Expected (55%), Pessimistic (20%) with associated modifiers | 🤖+🔧 Hybrid | P0 |
-| **F2.10** | Weighted Fair Value | 0.25 × Optimistic + 0.55 × Expected + 0.20 × Pessimistic | 🔧 Local | P0 |
+| **F2.9** | 3-Scenario Modeling | Optimistic (30%), Expected (50%), Pessimistic (20%) with associated modifiers — base locked 0.50 (p+o=0.50) | 🤖+🔧 Hybrid | P0 |
+| **F2.10** | Weighted Fair Value | 0.30 × Optimistic + 0.50 × Expected + 0.20 × Pessimistic — configurable in Settings → Miscellaneous | 🔧 Local | P0 |
 | **F2.11** | Valuation Verdict | Undervalued / fairly_valued / overvalued based on valuation gap % | 🔧 Local | P0 |
 | **F2.12** | 3×3 Sensitivity Analysis | WACC × Growth grid, mark base case, flag unstable models | 🔧 Local | P0 |
 | **F2.13** | 5-Dimension Confidence Scoring | Cash Flow Predictability, Competitive Position, Financial Health, Industry Visibility, Management Quality = Overall /100 | 🤖 AI | P0 |

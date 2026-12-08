@@ -19,8 +19,8 @@ pub fn defaults() -> Vec<DcfDefault> {
         },
         DcfDefault {
             name: "Scenario weights".into(),
-            value: "0.25 / 0.55 / 0.20".into(),
-            note: "Optimistic / Expected / Pessimistic weighted fair value (F2.10 §7).".into(),
+            value: "0.30 / 0.50 / 0.20".into(),
+            note: "Optimistic / Expected / Pessimistic weighted fair value (F2.10 §7) — configurable in Settings → Miscellaneous (base 0.50 locked, p+o=0.50).".into(),
         },
         DcfDefault {
             name: "Sensitivity grid".into(),

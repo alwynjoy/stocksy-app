@@ -51,8 +51,8 @@ npm run build     # vite → ../dist  (Tauri beforeBuildCommand)
 ```bash
 rustup update
 rustc --version   # 1.98.1
-rustup target add aarch64-apple-darwin
-rustup target add x86_64-apple-darwin   # Intel / universal
+rustup target add aarch64-apple-darwin   # Apple Silicon
+rustup target add x86_64-apple-darwin    # Intel
 xcode-select --install   # Command Line Tools — enough for dev; full Xcode only for signed dmg/notarize
 ```
 
@@ -98,7 +98,7 @@ npm install
 npm run typecheck
 npm run build
 npm run tauri dev      # http://localhost:1420
-cargo test             # 76 passed
+cargo test             # 79 passed
 cargo check
 ```
 
@@ -106,9 +106,16 @@ cargo check
 
 ### macOS
 
-1. **Download:** [`Stocksy Desktop_0.1.0_aarch64.dmg`](https://github.com/alwynjoy/stocksy-app/releases) from [Releases](https://github.com/alwynjoy/stocksy-app/releases) (Apple Silicon M1–M4).
+Choose the build for your Mac:
+
+- **Apple Silicon (M1–M4):** `Stocksy Desktop_0.1.0_aarch64.dmg`
+- **Intel:** `Stocksy Desktop_0.1.0_x64.dmg`
+
+1. **Download:** the matching `.dmg` from [Releases](https://github.com/alwynjoy/stocksy-app/releases).
 2. **Install:** Open the `.dmg` and drag `Stocksy Desktop.app` to `Applications`.
 3. **First launch:** `Right-click` → `Open` → `Open` (or `System Settings → Privacy & Security → Open Anyway`).
+
+Both builds bundle their own Python runtime and dependencies — no separate Python installation is required.
 
 ### Windows
 

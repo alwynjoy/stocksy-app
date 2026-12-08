@@ -848,17 +848,26 @@ pub fn fetch_financial_data(
             let guard = state.conn.lock().unwrap();
             if let Ok(Some(cached)) = crate::db::get_cached_financial(&guard, &ticker, &country_code) {
                 if let Some(parsed) = cached.parsed_financials {
-                    if let Ok(fin) = serde_json::from_str::<Value>(&parsed) {
+                    if let Ok(parsed_val) = serde_json::from_str::<Value>(&parsed) {
+                        // Never serve a cache that cannot produce a DCF (e.g. null revenue).
+                        if !crate::yahoo::transform::financial_payload_usable(&parsed_val) {
+                            return Err(e);
+                        }
                         let raw: Value = serde_json::from_str(&cached.raw_response).unwrap_or(Value::Null);
                         // Rebuild minimal company_info from cache raw if possible, else fallback
-                        let comp = raw.get("assetProfile").and_then(|p| p.get("longName").and_then(|v| v.as_str()).map(|s| json!(s))).unwrap_or(json!(ticker.clone()));
+                        let comp = parsed_val
+                            .pointer("/company_info/company_name")
+                            .and_then(Value::as_str)
+                            .or_else(|| raw.get("company_name").and_then(Value::as_str))
+                            .map(|s| json!(s))
+                            .unwrap_or(json!(ticker.clone()));
                         return Ok(FetchFinancialResult {
                             status: "completed".to_string(),
                             error_message: Some(format!("serving cached (yahoo error: {e})")),
-                            company_info: json!({"company_name": comp, "ticker": ticker.to_uppercase(), "country": country_code}),
-                            current_market_data: json!({}),
-                            market_parameters: json!({}),
-                            financials: fin,
+                            company_info: parsed_val.get("company_info").cloned().unwrap_or(json!({"company_name": comp, "ticker": ticker.to_uppercase(), "country": country_code})),
+                            current_market_data: parsed_val.get("current_market_data").cloned().unwrap_or_else(|| json!({})),
+                            market_parameters: parsed_val.get("market_parameters").cloned().unwrap_or_else(|| json!({})),
+                            financials: parsed_val.get("financials").cloned().unwrap_or(Value::Null),
                             cached: true,
                         });
                     }
@@ -1632,7 +1641,13 @@ pub fn recompute_local(state: State<'_, DbState>, id: String, overrides: Recompu
     let market_params: crate::engine::MarketParams = serde_json::from_value(market_params_v).map_err(|e| format!("market_params parse: {e}"))?;
     let financials: crate::engine::Financials = serde_json::from_value(financials_v).map_err(|e| format!("financials parse: {e}"))?;
     let input = crate::engine::EngineInput { company_info, current_market_data, market_params, financials, dcf_inputs };
-    let out = crate::engine::run(input).map_err(|e| e.to_string())?;
+    let (opt_w, exp_w, pes_w) = {
+        let parse = |k: &str, fb: f64| crate::db::get_setting(&guard, k).ok().flatten().and_then(|v| v.parse::<f64>().ok()).filter(|x| x.is_finite() && *x >= 0.0 && *x <= 0.5).unwrap_or(fb);
+        let p = parse("general.scenario_pessimistic_weight", 0.20);
+        let o = parse("general.scenario_optimistic_weight", 0.30);
+        if (p + o - 0.50).abs() < 0.001 { (o, 0.50, p) } else { (0.30, 0.50, 0.20) }
+    };
+    let out = crate::engine::run_with_weights(input, opt_w, exp_w, pes_w).map_err(|e| e.to_string())?;
     // Return DcfOutput as JSON — caller renders locally, no DB write
     Ok(serde_json::to_value(&out).map_err(|e| e.to_string())?)
 }

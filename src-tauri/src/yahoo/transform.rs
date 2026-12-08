@@ -57,6 +57,35 @@ pub fn get_country_name(conn: &Connection, country_code: &str) -> String {
     .unwrap_or_else(|_| country_code.to_string())
 }
 
+/// Whether a parsed financial payload has enough usable operating data to run
+/// the DCF. Used to reject stale/partial caches before reusing them.
+pub fn financial_payload_usable(parsed: &Value) -> bool {
+    let is_financial = parsed
+        .pointer("/company_info/is_financial_services")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let Some(rows) = parsed
+        .pointer("/financials/historical_data")
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    if rows.len() < 3 {
+        return false;
+    }
+    if is_financial {
+        rows.iter()
+            .any(|r| r.get("net_income").and_then(Value::as_f64).is_some())
+    } else {
+        rows.iter().any(|r| {
+            r.get("revenue")
+                .and_then(Value::as_f64)
+                .map(|v| v.is_finite() && v > 0.0)
+                .unwrap_or(false)
+        })
+    }
+}
+
 fn expected_suffix(country_code: &str) -> &'static str {
     match country_code {
         "IN" => ".NS",
@@ -180,6 +209,18 @@ fn transform_from_python_json(
             if s=="completed" && is_fin {
                 let all_null = historical.iter().all(|r| r.get("net_income").map(|v| v.is_null()).unwrap_or(true));
                 if all_null { s="error_no_data".to_string(); e=Some("net_income missing for financial services".to_string()); }
+            }
+            if s=="completed" && !is_fin {
+                let has_revenue = historical.iter().any(|r| {
+                    r.get("revenue")
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v.is_finite() && v > 0.0)
+                        .unwrap_or(false)
+                });
+                if !has_revenue {
+                    s = "error_no_data".to_string();
+                    e = Some("Revenue missing from Yahoo income statement (Total Revenue/Operating Revenue)".to_string());
+                }
             }
         }
         (s,e)
@@ -306,6 +347,24 @@ mod tests {
         let (s, _) = validate_historical(&hist, Some(100.0), Some(1e9));
         assert_eq!(s, "error_insufficient_history");
     }
+    #[test]
+    fn financial_payload_usable_requires_operating_base() {
+        let mk = |is_fin: bool, revenue: Option<f64>, ni: Option<f64>| {
+            json!({
+                "company_info": {"is_financial_services": is_fin},
+                "financials": {"historical_data": [
+                    {"revenue": revenue, "net_income": ni},
+                    {"revenue": revenue, "net_income": ni},
+                    {"revenue": revenue, "net_income": ni}
+                ]}
+            })
+        };
+        assert!(!financial_payload_usable(&mk(false, None, Some(10.0))));
+        assert!(financial_payload_usable(&mk(false, Some(100.0), None)));
+        assert!(!financial_payload_usable(&mk(true, Some(100.0), None)));
+        assert!(financial_payload_usable(&mk(true, None, Some(10.0))));
+    }
+
     #[test]
     fn validation_not_profitable() {
         let hist = vec![

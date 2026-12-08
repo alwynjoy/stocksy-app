@@ -233,11 +233,11 @@ The LLM returns a structured JSON containing all AI-driven outputs. Rust then us
 
 | Scenario | Weight | Revenue | Terminal Margin | WACC | Growth |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| Optimistic | 25% | Base + 300 bps | Base + 200 bps | Base - 50 bps | min(Base + 100 bps, GDP + 1%) |
-| Expected | 55% | Base | Base | Base | Base |
+| Optimistic | 30% | Base + 300 bps | Base + 200 bps | Base - 50 bps | min(Base + 100 bps, GDP + 1%) |
+| Expected | 50% | Base | Base | Base | Base |
 | Pessimistic | 20% | Base - 300 bps | Base - 200 bps | Base + 100 bps | max(Base - 100 bps, floor) |
 
-- Weighted Fair Value = 0.25 × Opt + 0.55 × Exp + 0.20 × Pes
+- Weighted Fair Value = 0.30 × Opt + 0.50 × Exp + 0.20 × Pes — **configurable** in Settings → Miscellaneous (`general.scenario_optimistic_weight` / `pessimistic_weight`, base locked 0.50, `p+o=0.50`, strict 1.0, auto p↔o complement) — defaults `0.20/0.50/0.30`
 - **DB persistence (v2):** `analysis_reports` stores `base_case_fair_value` (expected), `weighted_fair_value`, plus `bull_case_fair_value` (optimistic, `scenario_name='optimistic'`) and `bear_case_fair_value` (pessimistic) via `SCHEMA_002`; `scenarios` JSON retains full 3-object array with `fair_value`, `vs_current_price_pct`, `narrative`.
 
 ---

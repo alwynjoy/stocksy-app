@@ -319,7 +319,7 @@ abort_reason codes: forward_estimates_unavailable | net_income_missing_for_finse
     ),
 ];
 
-pub const SETTING_ROWS: [(&str, &str, &str); 28] = [
+pub const SETTING_ROWS: [(&str, &str, &str); 30] = [
     ("llm.active_provider", "anthropic", "llm"),
     ("llm.anthropic.base_url", "https://api.anthropic.com", "llm"),
     ("llm.anthropic.model", "claude-sonnet-4-5", "llm"),
@@ -352,6 +352,8 @@ pub const SETTING_ROWS: [(&str, &str, &str); 28] = [
     ("scrape.scrapingdog_scrape_url", "https://api.scrapingdog.com/scrape", "scrape"),
     ("general.default_market", "US", "general"),
     ("general.pdf_save_folder", "", "general"),
+    ("general.scenario_pessimistic_weight", "0.20", "general"),
+    ("general.scenario_optimistic_weight", "0.30", "general"),
 ];
 
 pub fn seed_countries(conn: &Connection, force: bool) -> rusqlite::Result<usize> {

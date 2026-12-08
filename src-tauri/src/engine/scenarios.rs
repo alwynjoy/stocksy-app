@@ -1,4 +1,4 @@
-//! Scenarios — 25/55/20 with exact offsets per 03 §7
+//! Scenarios — 30/50/20 with exact offsets per 03 §7 (configurable via general.scenario_* — base locked 0.50, p+o=0.50)
 
 use super::{EngineInput, fcf::FcfOutput, terminal, valuation, ScenarioOutput};
 
@@ -43,6 +43,8 @@ fn fv_for_scenario(
     (val.fair_value_per_share, term.g_effective)
 }
 
+fn default_weights() -> (f64, f64, f64) { (0.30, 0.50, 0.20) }
+
 pub fn compute(
     input: &EngineInput,
     fcf_out: &FcfOutput,
@@ -50,6 +52,21 @@ pub fn compute(
     g: f64,
     base_fv: f64,
     shares: f64,
+) -> ScenarioComputed {
+    let (o, e, p) = default_weights();
+    compute_with_weights(input, fcf_out, wacc, g, base_fv, shares, o, e, p)
+}
+
+pub fn compute_with_weights(
+    input: &EngineInput,
+    fcf_out: &FcfOutput,
+    wacc: f64,
+    g: f64,
+    base_fv: f64,
+    shares: f64,
+    optimistic_w: f64,
+    expected_w: f64,
+    pessimistic_w: f64,
 ) -> ScenarioComputed {
     let base_margin = input.dcf_inputs.terminal_margin;
     let gdp = input.market_params.nominal_gdp_growth;
@@ -71,7 +88,7 @@ pub fn compute(
     let g_pes_delta = g_pes - input.dcf_inputs.terminal_growth_rate;
     let (fv_pes, geff_pes) = fv_for_scenario(input, fcf_out, wacc, g, base_margin, -0.03, -0.02, 0.01, g_pes_delta, shares);
 
-    let weighted = 0.25 * fv_opt + 0.55 * fv_exp + 0.20 * fv_pes;
+    let weighted = optimistic_w * fv_opt + expected_w * fv_exp + pessimistic_w * fv_pes;
 
     let cmp = input.current_market_data.current_price;
     let _cagr = |fv: f64| -> f64 {
@@ -94,9 +111,9 @@ pub fn compute(
     };
 
     let scenarios = vec![
-        ScenarioOutput { scenario_name: "optimistic".into(), probability: 0.25, revenue_cagr: rev_cagr_opt, terminal_margin: (base_margin+0.02).clamp(0.0,0.6), wacc: (wacc-0.005).clamp(0.07,0.15), terminal_growth: geff_opt, fair_value: fv_opt, vs_current_price_pct: if cmp>0.0 { (fv_opt-cmp)/cmp } else {0.0}, narrative: None },
-        ScenarioOutput { scenario_name: "expected".into(), probability: 0.55, revenue_cagr: rev_cagr_exp, terminal_margin: base_margin, wacc, terminal_growth: g, fair_value: fv_exp, vs_current_price_pct: if cmp>0.0 { (fv_exp-cmp)/cmp } else {0.0}, narrative: None },
-        ScenarioOutput { scenario_name: "pessimistic".into(), probability: 0.20, revenue_cagr: rev_cagr_pes, terminal_margin: (base_margin-0.02).clamp(0.0,0.6), wacc: (wacc+0.01).clamp(0.07,0.15), terminal_growth: geff_pes, fair_value: fv_pes, vs_current_price_pct: if cmp>0.0 { (fv_pes-cmp)/cmp } else {0.0}, narrative: None },
+        ScenarioOutput { scenario_name: "optimistic".into(), probability: optimistic_w, revenue_cagr: rev_cagr_opt, terminal_margin: (base_margin+0.02).clamp(0.0,0.6), wacc: (wacc-0.005).clamp(0.07,0.15), terminal_growth: geff_opt, fair_value: fv_opt, vs_current_price_pct: if cmp>0.0 { (fv_opt-cmp)/cmp } else {0.0}, narrative: None },
+        ScenarioOutput { scenario_name: "expected".into(), probability: expected_w, revenue_cagr: rev_cagr_exp, terminal_margin: base_margin, wacc, terminal_growth: g, fair_value: fv_exp, vs_current_price_pct: if cmp>0.0 { (fv_exp-cmp)/cmp } else {0.0}, narrative: None },
+        ScenarioOutput { scenario_name: "pessimistic".into(), probability: pessimistic_w, revenue_cagr: rev_cagr_pes, terminal_margin: (base_margin-0.02).clamp(0.0,0.6), wacc: (wacc+0.01).clamp(0.07,0.15), terminal_growth: geff_pes, fair_value: fv_pes, vs_current_price_pct: if cmp>0.0 { (fv_pes-cmp)/cmp } else {0.0}, narrative: None },
     ];
 
     ScenarioComputed { scenarios, optimistic_fv: fv_opt, pessimistic_fv: fv_pes, weighted_fv: weighted }

@@ -37,6 +37,48 @@ def _latest_value(df, key):
     return None
 
 
+def _lookup_first(df, keys, date_col):
+    # Try multiple Yahoo labels for the same concept (labels change server-side).
+    for key in keys:
+        value = _safe_lookup(df, key, date_col)
+        if value is not None:
+            return value
+    return None
+
+
+def _latest_first(df, keys):
+    for key in keys:
+        value = _latest_value(df, key)
+        if value is not None:
+            return value
+    return None
+
+
+def _revenue_value(df, date_col):
+    # Yahoo stopped returning Total Revenue for many tickers. Gross Profit +
+    # Cost of Revenue reconstructs it exactly; Operating Revenue is the final
+    # fallback for companies (e.g. banks) where gross profit is not reported.
+    total = _safe_lookup(df, "Total Revenue", date_col)
+    if total is not None:
+        return total
+    gross = _safe_lookup(df, "Gross Profit", date_col)
+    cost = _lookup_first(df, ["Cost Of Revenue", "Reconciled Cost Of Revenue"], date_col)
+    if gross is not None and cost is not None:
+        return gross + cost
+    return _lookup_first(df, ["Operating Revenue", "Revenue"], date_col)
+
+
+def _latest_revenue(df):
+    total = _latest_value(df, "Total Revenue")
+    if total is not None:
+        return total
+    gross = _latest_value(df, "Gross Profit")
+    cost = _latest_first(df, ["Cost Of Revenue", "Reconciled Cost Of Revenue"])
+    if gross is not None and cost is not None:
+        return gross + cost
+    return _latest_first(df, ["Operating Revenue", "Revenue"])
+
+
 def get_country(ticker):
     # Lightweight country lookup; returns None when unavailable
     try:
@@ -142,17 +184,16 @@ def get_5yo_financial_data(ticker_symbol):
     ttm_cash_flow = ticker.ttm_cashflow
     quarterly_bal_sheet = ticker.quarterly_balance_sheet
 
-    # Map the exact keys used by yfinance
-    # Note: Keys are case-sensitive and match the raw table indices
+    # Map the exact keys used by yfinance. Each metric has fallback labels
+    # because Yahoo intermittently renames/removes line items server-side.
     metrics_mapping = {
-        "revenue": (inc_stmt, "Total Revenue"),
-        "operating_income": (inc_stmt, "Operating Income"),
-        "ebitda": (inc_stmt, "EBITDA"),
-        "net_income": (inc_stmt, "Net Income"),
-        "total_debt": (bal_sheet, "Total Debt"),
-        "total_equity": (bal_sheet, "Stockholders Equity"),
-        "cash_equivalents": (bal_sheet, "Cash And Cash Equivalents"),
-        "free_cash_flow": (cash_flow, "Free Cash Flow"),
+        "operating_income": (inc_stmt, ["Operating Income"]),
+        "ebitda": (inc_stmt, ["EBITDA", "Normalized EBITDA"]),
+        "net_income": (inc_stmt, ["Net Income", "Net Income Common Stockholders"]),
+        "total_debt": (bal_sheet, ["Total Debt"]),
+        "total_equity": (bal_sheet, ["Stockholders Equity"]),
+        "cash_equivalents": (bal_sheet, ["Cash And Cash Equivalents"]),
+        "free_cash_flow": (cash_flow, ["Free Cash Flow"]),
     }
 
     output_data = {
@@ -163,21 +204,21 @@ def get_5yo_financial_data(ticker_symbol):
 
     # 2. TTM (trailing twelve months) snapshot
     ttm_row = {
-        "revenue": _latest_value(ttm_income, "Total Revenue"),
-        "operating_income": _latest_value(ttm_income, "Operating Income"),
-        "ebitda": _latest_value(ttm_income, "EBITDA"),
-        "net_income": _latest_value(ttm_income, "Net Income"),
-        "free_cash_flow": _latest_value(ttm_cash_flow, "Free Cash Flow"),
+        "revenue": _latest_revenue(ttm_income),
+        "operating_income": _latest_first(ttm_income, ["Operating Income"]),
+        "ebitda": _latest_first(ttm_income, ["EBITDA", "Normalized EBITDA"]),
+        "net_income": _latest_first(ttm_income, ["Net Income", "Net Income Common Stockholders"]),
+        "free_cash_flow": _latest_first(ttm_cash_flow, ["Free Cash Flow"]),
     }
     # Balance-sheet items are point-in-time: prefer the most recent quarter,
     # otherwise fall back to the latest annual report
-    for user_key, yf_key in {
-        "total_debt": "Total Debt",
-        "total_equity": "Stockholders Equity",
-        "cash_equivalents": "Cash And Cash Equivalents",
+    for user_key, yf_keys in {
+        "total_debt": ["Total Debt"],
+        "total_equity": ["Stockholders Equity"],
+        "cash_equivalents": ["Cash And Cash Equivalents"],
     }.items():
-        ttm_row[user_key] = _latest_value(quarterly_bal_sheet, yf_key) or _latest_value(
-            bal_sheet, yf_key
+        ttm_row[user_key] = _latest_first(quarterly_bal_sheet, yf_keys) or _latest_first(
+            bal_sheet, yf_keys
         )
     output_data["ttm"] = ttm_row
 
@@ -186,10 +227,12 @@ def get_5yo_financial_data(ticker_symbol):
     years = list(inc_stmt.columns)[:4]
     for date_col in years:
         year_str = str(date_col.date())
-        output_data[year_str] = {}
+        output_data[year_str] = {
+            "revenue": _revenue_value(inc_stmt, date_col),
+        }
 
-        for user_key, (df, yf_key) in metrics_mapping.items():
-            output_data[year_str][user_key] = _safe_lookup(df, yf_key, date_col)
+        for user_key, (df, yf_keys) in metrics_mapping.items():
+            output_data[year_str][user_key] = _lookup_first(df, yf_keys, date_col)
 
     return json.dumps(output_data, indent=4)
 
